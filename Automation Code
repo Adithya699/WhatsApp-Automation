@@ -1,0 +1,210 @@
+from urllib.parse import quote
+import logging
+import time
+import pandas as pd
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from webdriver_manager.chrome import ChromeDriverManager
+import os 
+import random
+from openpyxl import load_workbook
+import csv
+import sys
+from datetime import datetime
+from selenium.webdriver.common.keys import Keys
+import pyperclip
+from selenium.webdriver.common.action_chains import ActionChains
+from functools import wraps
+
+# Setup
+path = os.path.dirname(os.path.abspath(__file__))
+log_file = "message_log_3.xlsx"
+
+logging.basicConfig(
+    filename="app.log",
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+)
+
+# Load already sent numbers
+if os.path.exists(os.path.join(path, log_file)):
+    print(os.path.join(path, log_file))
+    existing_log = pd.read_excel(os.path.join(path, log_file))
+    successful_numbers = existing_log[existing_log["Status"] == "Success"]["Phone Number"].astype(str)
+    already_sent = set(successful_numbers)
+else:
+    already_sent = set()
+
+def log_to_excel(name, number, status):
+    new_entry = pd.DataFrame([{"Name": name, "Phone Number": number, "Status": status}])
+    if os.path.exists(log_file):
+        book = load_workbook(log_file)
+        writer = pd.ExcelWriter(log_file, engine="openpyxl", mode="a", if_sheet_exists="overlay")
+        start_row = book.active.max_row
+        new_entry.to_excel(writer, index=False, header=False, startrow=start_row)
+        writer.close()
+    else:
+        new_entry.to_excel(log_file, index=False)
+
+def format_phone(phone):
+    phone = (
+        str(phone)
+        .replace("+", "")
+        .replace("-", "")
+        .replace("(", "")
+        .replace(")", "")
+        .replace(" ", "")
+    )
+    if len(phone) == 10 and not phone.startswith("91"):
+        phone = "91" + phone
+    return phone
+
+def load_whatsapp(driver):
+    driver.get("https://web.whatsapp.com")
+    wait = WebDriverWait(driver, 30)
+    try:
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "canvas[aria-label='Scan me!'], span[data-testid='chat']")))
+    except:
+        pass
+    return wait
+
+def load_phone_number(driver, phone_number):
+    driver.get(f"https://web.whatsapp.com/send?phone={phone_number}")
+
+def contact_safe_call(name, phone_number):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(driver, *args, **kwargs):
+            try:
+                return func(driver, *args, **kwargs)
+            except Exception as e:
+                print(f"\u26a0\ufe0f Failed for ({phone_number}): {e}")
+                logging.error(f"Failed for ({phone_number}): {e}")
+                log_to_excel(name, phone_number, "Failed")
+        return wrapper
+    return decorator
+
+def send_image(driver, image_path):
+    wait = WebDriverWait(driver, 30)
+    wait.until(EC.presence_of_element_located((By.XPATH, "//button[@title='Attach']")))
+    attach_btn = driver.find_element(By.XPATH, "//button[@title='Attach']")
+    attach_btn.click()
+    time.sleep(1)
+    image_input = driver.find_element(By.XPATH, "//input[@accept='image/*,video/mp4,video/3gpp,video/quicktime']")
+    time.sleep(2)
+    image_input.send_keys(image_path)
+    send_btn = wait.until(EC.element_to_be_clickable((By.XPATH, "//span[contains(@data-icon, 'send-filled')]")))
+    send_btn.click()
+    time.sleep(4)
+
+def send_whatsapp_message(driver, message: str):
+    actions = ActionChains(driver)
+    wait = WebDriverWait(driver, 30)
+    message_box = wait.until(EC.element_to_be_clickable((By.XPATH, "//div[@role='textbox' and @aria-label='Type a message' and @data-lexical-editor='true']")))
+    message_box.click()
+    time.sleep(random.uniform(3, 8))
+    pyperclip.copy(message)
+    actions.key_down(Keys.CONTROL).send_keys('v').key_up(Keys.CONTROL).perform()
+    time.sleep(random.uniform(5, 10))
+    send_button = driver.find_element(By.XPATH, "//button[@data-tab='11' and @aria-label='Send']")
+    send_button.click()
+
+def add_promotional_message(name, message):
+    return f"Hi {name},\n{message}"
+
+def start_bulk_messaging(csv_path, message_ls):
+    options = webdriver.ChromeOptions()
+    options.add_argument("--user-data-dir=C:/temp/whatsapp_7824")
+    options.add_argument("--disable-infobars")
+    options.add_argument("--start-maximized")
+    options.add_argument("--disable-extensions")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_argument("--log-level=3")
+
+    driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
+    load_whatsapp(driver)
+
+    with open(csv_path, newline="", encoding='utf-8') as csvfile:
+        reader = csv.reader(csvfile)
+        next(reader)
+
+        count = 0
+        total_count = 0
+        bulk_sleep_timing = random.randint(20, 35)
+
+        for row in reader:
+            name, raw_number = row[0], row[1]
+            phone_number = format_phone(raw_number)
+
+            if phone_number in already_sent:
+                print(f"⏩ Skipping {name} ({phone_number}) - Already messaged")
+                continue
+
+            count += 1
+            total_count += 1
+
+            if count % bulk_sleep_timing == 0:
+                time.sleep(random.uniform(1000, 2000))
+                count = 0
+                bulk_sleep_timing = random.randint(20, 35)
+
+            print(f"count = {total_count} , ph no = {raw_number} , time = {datetime.now().strftime('%d-%m-%Y %H:%M:%S')}")
+
+            try:
+                load_phone_number(driver, phone_number)
+                time.sleep(5)
+
+                # Check for invalid number
+                try:
+                    invalid_popup = WebDriverWait(driver, 5).until(
+                        EC.presence_of_element_located((By.XPATH, "//div[contains(text(),'Phone number shared via url is invalid')]"))
+                    )
+                    print(f"❌ {phone_number} is not on WhatsApp.")
+                    log_to_excel(name, phone_number, "Invalid Number")
+                    continue
+                except:
+                    pass
+
+                safe_send_message = contact_safe_call(name, phone_number)(send_whatsapp_message)
+                safe_send_image = contact_safe_call(name, phone_number)(send_image)
+
+                for message_data in message_ls:
+                    if message_data["type"] == "text":
+                        message = message_data["message"]
+                        if message_data["is_promotional"]:
+                            message = add_promotional_message(name, message)
+                        safe_send_message(driver, message)
+                    elif message_data["type"] == "image":
+                        safe_send_image(driver, message_data["image_path"])
+                    elif message_data["type"] == "sleep":
+                        time.sleep(message_data["timing"])
+
+                time.sleep(random.randint(20, 25))
+                print(f"✅ Sent to {name} ({phone_number})")
+                logging.info(f"Message sent to {name} ({phone_number})")
+                log_to_excel(name, phone_number, "Success")
+
+            except Exception as e:
+                print(f"⚠️ Failed for ({phone_number}): {e}")
+                logging.error(f"Failed for ({phone_number}): {e}")
+                log_to_excel(name, phone_number, "Failed")
+
+    input("✅ All messages sent. Press Enter to exit.")
+    sys.exit(0)
+
+if __name__ == "__main__":
+    with open('100.txt', 'r', encoding='utf-8') as file:
+        message = file.read().strip()
+
+    message_ls = [
+        {"type": "text", "message": message, "is_promotional": True},
+        {"type": "sleep", "timing": 2},
+        {"type": "image", "image_path": r"C:\\Users\\adith\\Downloads\\Whatsapp Marketing\\Adithya & Anusuya.png"},
+    ]
+
+    csv_file = "Testing.csv"
+    csv_path = os.path.join(path, csv_file)
+    start_bulk_messaging(csv_path, message_ls)
